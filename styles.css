@@ -285,3 +285,6 @@ nav a[aria-current="page"]::before{content:"";position:absolute;left:-12px;top:5
   .bp-link{transform:none}
   .stmt{height:70vh}
 }
+.form-status{margin:1rem 0 0;font-weight:600;color:var(--cyan);min-height:1.5em}
+.form-alt{margin:.5rem 0 0;color:var(--muted)}
+.inquiry button[disabled]{opacity:.6;cursor:wait}
