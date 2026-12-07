@@ -107,22 +107,52 @@ if (location.search.indexOf('interest=brief') !== -1) {
   if (n && !n.value) n.value = 'I would like to request a copy of the Founding Framework Brief.';
 }
 
-/* Send the inquiry. If the form service is down, open the visitor's email app with the note filled in. Author: Anthonie Weyland */
+/* Send the inquiry: Web3Forms first, FormSubmit as backup, then the visitor's email app. Author: Anthonie Weyland */
 (function () {
   var form = document.getElementById('inquiry-form');
   if (!form || !window.fetch || !window.FormData) return;
   var status = document.getElementById('form-status');
   var btn = document.getElementById('inquiry-submit');
   var TO = 'anthonieweyland@weylandlabs.com';
+  var W3F_KEY = '6c8803e2-fe40-4299-9b93-52676208efbb';
+  var FIELDS = ['Name and Organization', 'email', 'How are you looking to engage', 'Brief Note'];
+
+  function post(url, body) {
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 10000);
+    return fetch(url, {
+      method: 'POST', headers: { 'Accept': 'application/json' }, body: body,
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (r) {
+      clearTimeout(timer);
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (!j || String(j.success) !== 'true') throw new Error('not sent');
+      return true;
+    }, function (err) { clearTimeout(timer); throw err; });
+  }
+
+  function viaWeb3Forms(fd) {
+    if (!W3F_KEY) return Promise.reject(new Error('no key'));
+    var w = new FormData();
+    w.append('access_key', W3F_KEY);
+    w.append('subject', 'New WeylandLabs Exploratory Inquiry');
+    w.append('from_name', 'WeylandLabs Website');
+    w.append('replyto', fd.get('email') || '');
+    w.append('botcheck', '');
+    FIELDS.forEach(function (k) { w.append(k, fd.get(k) || ''); });
+    return post('https://api.web3forms.com/submit', w);
+  }
 
   function mailFallback(fd) {
     var body = 'Name & Organization: ' + (fd.get('Name and Organization') || '') +
       '\nEmail: ' + (fd.get('email') || '') +
       '\nHow I am looking to engage: ' + (fd.get('How are you looking to engage') || '') +
       '\n\nBrief Note:\n' + (fd.get('Brief Note') || '');
-    status.textContent = 'Our form service is not responding right now, so your email app is opening with your note filled in. Please press Send there.';
-    location.href = 'mailto:' + TO + '?subject=' + encodeURIComponent('WeylandLabs Exploratory Inquiry') + '&body=' + encodeURIComponent(body);
+    status.textContent = 'Our form service is not responding right now, so your email app is opening with your note filled in. Please press Send there, or write to ' + TO + '.';
     btn.disabled = false;
+    location.href = 'mailto:' + TO + '?subject=' + encodeURIComponent('WeylandLabs Exploratory Inquiry') + '&body=' + encodeURIComponent(body);
   }
 
   form.addEventListener('submit', function (e) {
@@ -131,19 +161,10 @@ if (location.search.indexOf('interest=brief') !== -1) {
     if (fd.get('_honey')) return;
     btn.disabled = true;
     status.textContent = 'Sending your inquiry...';
-    var ctrl = window.AbortController ? new AbortController() : null;
-    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 12000);
-    fetch('https://formsubmit.co/ajax/' + TO, {
-      method: 'POST', headers: { 'Accept': 'application/json' }, body: fd,
-      signal: ctrl ? ctrl.signal : undefined
-    }).then(function (r) {
-      clearTimeout(timer);
-      if (!r.ok) throw new Error('status ' + r.status);
-      return r.json();
-    }).then(function (j) {
-      if (j && String(j.success) === 'true') { location.href = 'thanks.html'; }
-      else { mailFallback(fd); }
-    }).catch(function () { clearTimeout(timer); mailFallback(fd); });
+    viaWeb3Forms(fd)
+      .catch(function () { return post('https://formsubmit.co/ajax/' + TO, fd); })
+      .then(function () { location.href = 'thanks.html'; })
+      .catch(function () { mailFallback(fd); });
   });
 })();
 </script>
