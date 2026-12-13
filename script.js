@@ -196,7 +196,7 @@
   }
 })();
 
-/* Interface layer v9: decode text, boot sequence, HUD rail, wordmark, cursor ring,
+/* Interface layer v9: decode text, HUD rail, wordmark,
    dossier Wings, briefing card. Author: Anthonie Weyland */
 (function () {
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -257,39 +257,6 @@
     });
   }
 
-  /* 2. Boot sequence on the first page of a visit */
-  if (!reduce && !store.get('wl-boot')) {
-    store.set('wl-boot', '1');
-    var steps = ['Loading charter', 'Mapping nine pillars', 'Checking three gates', 'Ready'];
-    var boot = el('div', 'boot',
-      '<div class="boot-frame"><img src="' + mark + '" alt="" width="64" height="52">' +
-      '<p class="boot-top">' + (forge ? 'House of Legacies / Inaugural Local Forge' : 'WeylandLabs / Framework v1') + '</p>' +
-      '<p class="boot-step">' + steps[0] + '</p><div class="boot-bar"><i></i></div>' +
-      '<p class="boot-meta"><span>Coming Soon</span><span class="boot-pct">000</span></p>' +
-      '<p class="boot-skip">Press any key to skip</p></div>');
-    boot.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(boot);
-    var cur = document.querySelector('.curtain'); if (cur) cur.style.visibility = 'hidden';
-    var bar = boot.querySelector('.boot-bar'), pct = boot.querySelector('.boot-pct'), stepEl = boot.querySelector('.boot-step');
-    var b0 = performance.now(), BOOT = 1800, ended = false;
-    var endBoot = function () {
-      if (ended) return; ended = true;
-      boot.classList.add('done');
-      setTimeout(function () { boot.remove(); if (cur) cur.style.visibility = ''; }, 900);
-      window.removeEventListener('keydown', endBoot); boot.removeEventListener('click', endBoot);
-    };
-    window.addEventListener('keydown', endBoot); boot.addEventListener('click', endBoot);
-    (function tick(now) {
-      if (ended) return;
-      var k = Math.min(1, (now - b0) / BOOT), e = 1 - Math.pow(1 - k, 3);
-      bar.style.setProperty('--b', e.toFixed(3));
-      pct.textContent = ('00' + Math.round(e * 100)).slice(-3);
-      var s = steps[Math.min(steps.length - 1, Math.floor(k * steps.length))];
-      if (stepEl.textContent !== s) stepEl.textContent = s;
-      if (k < 1) requestAnimationFrame(tick); else setTimeout(endBoot, 250);
-    })(b0);
-  }
-
   /* 3. Outline wordmark behind the hero */
   var hero = document.querySelector('.hero');
   if (hero) {
@@ -334,22 +301,6 @@
   var hudTick = false;
   window.addEventListener('scroll', function () { if (!hudTick) { hudTick = true; requestAnimationFrame(function () { hudScroll(); hudTick = false; }); } }, { passive: true });
   window.addEventListener('resize', hudScroll); hudScroll();
-
-  /* 5. Cursor ring with corner brackets (mouse only; the normal pointer stays) */
-  if (fine && !reduce) {
-    var ring = el('div', 'cur'); ring.setAttribute('aria-hidden', 'true'); document.body.appendChild(ring);
-    var tx = -100, ty = -100, rx = -100, ry = -100;
-    window.addEventListener('pointermove', function (e) {
-      tx = e.clientX; ty = e.clientY;
-      var hot = e.target.closest && e.target.closest('a, button, summary, input, textarea, select, label');
-      ring.classList.toggle('on', !!hot);
-    }, { passive: true });
-    (function follow() {
-      rx += (tx - rx) * 0.22; ry += (ty - ry) * 0.22;
-      ring.style.setProperty('--cx', rx.toFixed(1) + 'px'); ring.style.setProperty('--cy', ry.toFixed(1) + 'px');
-      requestAnimationFrame(follow);
-    })();
-  }
 
   /* 6. Wings as dossier folders: place each card on a shallow arc */
   document.querySelectorAll('.wings').forEach(function (list) {
@@ -396,5 +347,334 @@
       var max = document.documentElement.scrollHeight - window.innerHeight;
       if (max > 0 && window.scrollY / max > 0.45) show();
     }, { passive: true });
+  }
+})();
+
+/* Interface layer v10: live music engine, sound button, Enter screen, labelled pointer.
+   All music is composed here in code and played by the browser; no recordings are used.
+   Author: Anthonie Weyland */
+(function () {
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var fine = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  var forge = document.body.classList.contains('forge');
+  var page = (location.pathname.split('/').pop() || 'index.html').toLowerCase();
+  var mark = 'images/weylandlabs-mark.png';
+  function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function ss(k, v) { try { if (v === undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k, v); } catch (e) { return null; } }
+  function el(tag, cls, html) { var n = document.createElement(tag); if (cls) n.className = cls; if (html) n.innerHTML = html; return n; }
+
+  /* ---------- 1. Music engine (Web Audio) ---------- */
+  var Snd = (function () {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx, master, music, sfx, verb, delay, analyser, data, timer, air;
+    var on = false, nextChord = 0, chordIx = 0, nextStep = 0, step = 0, listeners = [];
+    var VOL = 0.7, BEAT = 1.0, CHORD = 8 * BEAT;
+    var shift = forge ? -2 : 0;  // House of Legacies pages play a step lower and warmer
+    // Four-chord cycle: D minor 9, B-flat major 9, F major 9, C add 9 (MIDI note numbers)
+    var CHORDS = [
+      { bass: 38, pad: [57, 60, 64, 65], tune: [62, 64, 65, 69, 72, 74, 76] },
+      { bass: 34, pad: [53, 57, 60, 62], tune: [62, 65, 67, 69, 72, 74] },
+      { bass: 41, pad: [57, 60, 64, 67], tune: [60, 64, 65, 67, 69, 72, 76] },
+      { bass: 36, pad: [55, 60, 62, 64], tune: [60, 62, 64, 67, 69, 72, 74] }
+    ];
+    function hz(n) { return 440 * Math.pow(2, (n + shift - 69) / 12); }
+    function impulse(sec, decay) {
+      var len = Math.floor(ctx.sampleRate * sec), b = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (var c = 0; c < 2; c++) { var d = b.getChannelData(c); for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay); }
+      return b;
+    }
+    function build() {
+      if (ctx || !AC) return !!ctx;
+      ctx = new AC();
+      var comp = ctx.createDynamicsCompressor(); comp.threshold.value = -20; comp.ratio.value = 3; comp.attack.value = 0.02; comp.release.value = 0.4;
+      analyser = ctx.createAnalyser(); analyser.fftSize = 64; analyser.smoothingTimeConstant = 0.85; data = new Uint8Array(analyser.frequencyBinCount);
+      master = ctx.createGain(); master.gain.value = 0;
+      master.connect(comp); comp.connect(analyser); analyser.connect(ctx.destination);
+      music = ctx.createGain(); music.gain.value = 1; music.connect(master);
+      sfx = ctx.createGain(); sfx.gain.value = 0.6; sfx.connect(master);
+      verb = ctx.createConvolver(); verb.buffer = impulse(4, 2.4);
+      var vg = ctx.createGain(); vg.gain.value = 0.5; verb.connect(vg); vg.connect(music);
+      delay = ctx.createDelay(2); delay.delayTime.value = 0.75 * BEAT;
+      var fb = ctx.createGain(); fb.gain.value = 0.38;
+      var dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = forge ? 1800 : 2600;
+      delay.connect(dlp); dlp.connect(fb); fb.connect(delay); dlp.connect(music); dlp.connect(verb);
+      // soft air: filtered noise that breathes slowly
+      var nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0);
+      for (var i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+      air = ctx.createBufferSource(); air.buffer = nb; air.loop = true;
+      var bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = forge ? 3200 : 5200; bp.Q.value = 0.6;
+      var ag = ctx.createGain(); ag.gain.value = 0.006;
+      var lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.07; lg.gain.value = 0.004;
+      lfo.connect(lg); lg.connect(ag.gain); air.connect(bp); bp.connect(ag); ag.connect(music); air.start(); lfo.start();
+      document.addEventListener('visibilitychange', function () {
+        if (!ctx) return;
+        if (document.hidden) ctx.suspend(); else if (on) ctx.resume();
+      });
+      return true;
+    }
+    function pad(t, notes) {
+      notes.forEach(function (n, k) {
+        var g = ctx.createGain(), f = ctx.createBiquadFilter(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+        f.type = 'lowpass'; f.Q.value = 0.7;
+        f.frequency.setValueAtTime(forge ? 500 : 700, t);
+        f.frequency.linearRampToValueAtTime(forge ? 1100 : 1700, t + CHORD * 0.55);
+        f.frequency.linearRampToValueAtTime(forge ? 600 : 800, t + CHORD + 3);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.03, t + 2.5);
+        g.gain.setValueAtTime(0.03, t + CHORD - 0.5);
+        g.gain.linearRampToValueAtTime(0.0001, t + CHORD + 3);
+        [-7, 7].forEach(function (cents) {
+          var o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz(n); o.detune.value = cents;
+          o.connect(f); o.start(t); o.stop(t + CHORD + 3.2);
+        });
+        f.connect(g);
+        if (p) { p.pan.value = (k % 2 ? 1 : -1) * 0.35; g.connect(p); p.connect(music); p.connect(verb); }
+        else { g.connect(music); g.connect(verb); }
+      });
+    }
+    function bass(t, n) {
+      var g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14, t + 1.2);
+      g.gain.setValueAtTime(0.14, t + CHORD - 1); g.gain.linearRampToValueAtTime(0.0001, t + CHORD + 1.5);
+      ['sine', 'triangle'].forEach(function (type, k) {
+        var o = ctx.createOscillator(); o.type = type; o.frequency.value = hz(n) * (k ? 2 : 1);
+        o.connect(f); o.start(t); o.stop(t + CHORD + 1.6);
+      });
+      f.connect(g); g.connect(music);
+    }
+    function bell(t, n, lvl) {
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
+      [[1, 'triangle', 1], [2, 'sine', 0.35], [forge ? 3 : 4, 'sine', 0.12]].forEach(function (pp) {
+        var o = ctx.createOscillator(), og = ctx.createGain(); o.type = pp[1]; o.frequency.value = hz(n) * pp[0]; og.gain.value = pp[2];
+        o.connect(og); og.connect(g); o.start(t); o.stop(t + 2.3);
+      });
+      g.connect(music); g.connect(delay); g.connect(verb);
+    }
+    function pulse(t, lvl) {
+      var o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine';
+      o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.35);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      o.connect(g); g.connect(music); o.start(t); o.stop(t + 0.55);
+    }
+    function schedule() {
+      var ahead = ctx.currentTime + 1.5;
+      while (nextChord < ahead) {
+        var c = CHORDS[chordIx % CHORDS.length];
+        pad(nextChord, c.pad); bass(nextChord, c.bass);
+        nextChord += CHORD; chordIx++;
+      }
+      while (nextStep < ahead) {
+        var cur = CHORDS[Math.floor(step / 16) % CHORDS.length], pos = step % 16;
+        // a heartbeat on beats 1 and 3 of each bar (soft "lub-dub")
+        if (pos % 8 === 0) { pulse(nextStep, 0.09); pulse(nextStep + 0.22, 0.05); }
+        // a sparse bell tune that changes every visit
+        var chance = pos % 4 === 0 ? 0.55 : 0.22;
+        if (Math.random() < chance) bell(nextStep, cur.tune[(Math.random() * cur.tune.length) | 0], pos % 4 === 0 ? 0.05 : 0.03);
+        nextStep += BEAT / 2; step++;
+      }
+    }
+    function emit() { listeners.forEach(function (f) { f(on, ctx && ctx.state === 'running'); }); }
+    function start() {
+      if (!build()) return false;
+      on = true; ls('wl-sound', 'on');
+      var go = function () {
+        var t = ctx.currentTime + 0.1;
+        if (!timer) { nextChord = t; nextStep = t; chordIx = 0; step = 0; schedule(); timer = setInterval(schedule, 250); }
+        master.gain.cancelScheduledValues(t); master.gain.setTargetAtTime(VOL, t, 1.4);
+        emit();
+      };
+      if (ctx.state !== 'running') ctx.resume().then(go, emit); else go();
+      return true;
+    }
+    function stop() {
+      on = false; ls('wl-sound', 'off');
+      if (ctx) {
+        var t = ctx.currentTime; master.gain.cancelScheduledValues(t); master.gain.setTargetAtTime(0, t, 0.35);
+        setTimeout(function () { if (!on) { clearInterval(timer); timer = null; ctx.suspend(); emit(); } }, 1600);
+      }
+      emit();
+    }
+    function blip(f1, f2, dur, lvl, type) {
+      if (!on || !ctx || ctx.state !== 'running') return;
+      var t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain(); o.type = type || 'sine';
+      o.frequency.setValueAtTime(f1, t); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(sfx); o.start(t); o.stop(t + dur + 0.02);
+    }
+    function whoosh() {
+      if (!ctx) return;
+      var t = ctx.currentTime, b = ctx.createBuffer(1, ctx.sampleRate * 1.6, ctx.sampleRate), d = b.getChannelData(0);
+      for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      var s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(); s.buffer = b;
+      f.type = 'bandpass'; f.Q.value = 1.2; f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(4000, t + 1.2);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.5); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
+      s.connect(f); f.connect(g); g.connect(sfx); g.connect(verb); s.start(t);
+    }
+    return {
+      ok: !!AC, start: start, stop: stop, isOn: function () { return on; },
+      running: function () { return !!ctx && ctx.state === 'running' && on; },
+      level: function () { if (!analyser) return null; analyser.getByteFrequencyData(data); return data; },
+      onChange: function (f) { listeners.push(f); },
+      hover: function () { blip(2200, 0, 0.035, 0.02); },
+      click: function () { blip(880, 0, 0.06, 0.05, 'triangle'); setTimeout(function () { blip(1320, 0, 0.08, 0.04, 'triangle'); }, 55); },
+      enter: function () { whoosh(); blip(440, 880, 0.9, 0.06, 'triangle'); }
+    };
+  })();
+  window.WLSound = Snd;
+
+  /* ---------- 2. Sound button in the header, with live bars ---------- */
+  var head = document.querySelector('header.site .wrap');
+  var sndBtn = null;
+  if (Snd.ok && head) {
+    sndBtn = el('button', 'snd', '<span class="snd-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="snd-t">Sound off</span>');
+    sndBtn.type = 'button'; sndBtn.setAttribute('aria-pressed', 'false'); sndBtn.setAttribute('data-tip', 'Music');
+    var logo = head.querySelector('.logo');
+    head.insertBefore(sndBtn, logo ? logo.nextSibling : head.firstChild);
+    var bars = sndBtn.querySelectorAll('.snd-bars i'), sndTxt = sndBtn.querySelector('.snd-t');
+    var paint = function (isOn, running) {
+      sndBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+      sndBtn.classList.toggle('is-on', isOn); sndBtn.classList.toggle('is-waiting', isOn && !running);
+      sndTxt.textContent = isOn ? (running ? 'Sound on' : 'Tap to play') : 'Sound off';
+      sndBtn.setAttribute('data-tip', isOn ? 'Mute' : 'Play music');
+    };
+    Snd.onChange(paint);
+    sndBtn.addEventListener('click', function () { if (Snd.isOn() && Snd.running()) Snd.stop(); else { Snd.start(); } });
+    (function meter() {
+      var d = Snd.running() ? Snd.level() : null;
+      for (var i = 0; i < bars.length; i++) {
+        var v = d ? Math.min(1, 0.15 + d[2 + i * 3] / 255 * 1.1) : 0.15;
+        bars[i].style.transform = 'scaleY(' + v.toFixed(2) + ')';
+      }
+      requestAnimationFrame(meter);
+    })();
+    // returning visitors who chose music: resume on their first click or key press on this page
+    if (ls('wl-sound') === 'on' && ss('wl-gate')) {
+      paint(true, false);
+      var resume = function (e) {
+        if (e && e.target && e.target.closest && e.target.closest('.snd')) return;
+        Snd.start(); ['pointerdown', 'keydown', 'touchend'].forEach(function (ev) { window.removeEventListener(ev, resume, true); });
+      };
+      ['pointerdown', 'keydown', 'touchend'].forEach(function (ev) { window.addEventListener(ev, resume, true); });
+    }
+  }
+
+  /* ---------- 3. Enter screen (first page of each visit) ---------- */
+  var gatePages = { 'thanks.html': 1, '404.html': 1 };
+  if (!reduce && !ss('wl-gate') && !gatePages[page]) {
+    ss('wl-gate', '1');
+    var name = forge ? 'House of Legacies' : 'WeylandLabs';
+    var files = forge
+      ? [['Charter', 'Art. 01–05'], ['Six Wings', 'W01–W06'], ['Three Gates', 'G01–G03']]
+      : [['Charter', 'Art. 01–05'], ['Nine Pillars', 'P01–P09'], ['Three Gates', 'G01–G03']];
+    var fileHtml = files.map(function (f, i) {
+      return '<div class="gfile gfile-' + i + '"><span class="gfile-tab">' + f[0] + '</span><div class="gfile-body">' +
+        '<span class="gfile-x"></span><p class="gfile-log">' + f[1] + '<br><span class="gfile-st">Loading</span></p></div></div>';
+    }).join('');
+    var gate = el('div', 'gate',
+      '<div class="gate-files" aria-hidden="true">' + fileHtml + '</div>' +
+      '<div class="gate-core">' +
+        '<img class="gate-mark" src="' + mark + '" alt="" width="72" height="58">' +
+        '<p class="gate-sub" aria-hidden="true">Loading charter</p>' +
+        '<div class="gate-bar" aria-hidden="true"><i></i></div>' +
+        '<button type="button" class="gate-enter" data-tip="Enter" disabled><span class="gate-sq" aria-hidden="true"></span>Enter ' + name + '<span class="gate-caret" aria-hidden="true">_</span></button>' +
+        '<button type="button" class="gate-quiet" data-tip="Quiet">Enter without sound</button>' +
+        '<p class="gate-note">The music is made live in your browser. Turn it off any time with the Sound button.</p>' +
+      '</div>' +
+      '<p class="gate-foot" aria-hidden="true">' + (forge ? 'Inaugural Local Forge' : 'Planned Public Benefit Corporation') + ' · Coming Soon</p>');
+    gate.setAttribute('role', 'dialog'); gate.setAttribute('aria-modal', 'true'); gate.setAttribute('aria-label', 'Welcome to ' + name);
+    document.body.appendChild(gate);
+    var pageEl = document.querySelector('.page'); if (pageEl) pageEl.inert = true;
+    var curtain = document.querySelector('.curtain'); if (curtain) curtain.style.visibility = 'hidden';
+    var enterBtn = gate.querySelector('.gate-enter'), quietBtn = gate.querySelector('.gate-quiet'), sub = gate.querySelector('.gate-sub'), gbar = gate.querySelector('.gate-bar');
+    var states = gate.querySelectorAll('.gfile-st');
+    var steps = ['Loading charter', 'Mapping nine pillars', 'Checking three gates', 'Ready'];
+    var t0 = performance.now(), LOAD = 1700;
+    (function load(now) {
+      var k = Math.min(1, (now - t0) / LOAD), e = 1 - Math.pow(1 - k, 3);
+      gbar.style.setProperty('--b', e.toFixed(3));
+      sub.textContent = steps[Math.min(steps.length - 1, Math.floor(k * steps.length))] + (k < 1 ? '...' : '');
+      states.forEach(function (s, i) { if (e > (i + 1) / (states.length + 1)) s.textContent = 'Verified'; });
+      if (k < 1) requestAnimationFrame(load);
+      else { enterBtn.disabled = false; gate.classList.add('ready'); enterBtn.focus({ preventScroll: true }); }
+    })(t0);
+    // the floating files lean toward the pointer
+    gate.addEventListener('pointermove', function (e) {
+      var x = e.clientX / window.innerWidth - 0.5, y = e.clientY / window.innerHeight - 0.5;
+      gate.style.setProperty('--gx', x.toFixed(3)); gate.style.setProperty('--gy', y.toFixed(3));
+    });
+    var close = function (withSound) {
+      if (gate.classList.contains('open')) return;
+      if (withSound) { Snd.start(); setTimeout(Snd.enter, 60); } else if (Snd.isOn()) Snd.stop();
+      if (window.gtag) window.gtag('event', withSound ? 'enter_with_sound' : 'enter_quiet', { page: page });
+      gate.classList.add('open');
+      if (pageEl) pageEl.inert = false;
+      setTimeout(function () { gate.remove(); if (curtain) curtain.style.visibility = ''; }, 1300);
+    };
+    enterBtn.addEventListener('click', function () { close(true); });
+    quietBtn.addEventListener('click', function () { close(false); });
+    gate.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      if (e.key === 'Tab') { // keep focus inside the two buttons
+        var f = [enterBtn, quietBtn].filter(function (b) { return !b.disabled; });
+        var i = f.indexOf(document.activeElement);
+        e.preventDefault(); f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+      }
+    });
+  }
+
+  /* ---------- 4. Labelled pointer (mouse only) ---------- */
+  if (fine && !reduce) {
+    var ptr = el('div', 'ptr', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v7M12 15v7M2 12h7M15 12h7"/><circle cx="12" cy="12" r="1.4"/></svg>');
+    var ring = el('div', 'ptr-ring'), tip = el('div', 'ptr-tip', '<span></span>');
+    [ptr, ring, tip].forEach(function (n) { n.setAttribute('aria-hidden', 'true'); document.body.appendChild(n); });
+    var tipTxt = tip.firstChild, html = document.documentElement;
+    var tx = -200, ty = -200, rx = -200, ry = -200, kx = -200, ky = -200, lastHot = null;
+    function labelFor(t) {
+      var d = t.closest('[data-tip]'); if (d) return d.getAttribute('data-tip');
+      var w = t.closest('.wings li'); if (w) { var n = Array.prototype.indexOf.call(w.parentNode.children, w) + 1; return 'File W0' + n; }
+      if (t.closest('.hol-badge')) return 'Scan me';
+      var a = t.closest('a[href]');
+      if (a) {
+        var h = a.getAttribute('href') || '';
+        if (a.classList.contains('logo')) return 'Home';
+        if (h.indexOf('mailto:') === 0) return 'Email';
+        if (h.charAt(0) === '#') return 'Jump';
+        if (h.indexOf('connect.html') > -1) return 'Connect';
+        if (/^https?:/.test(h) && a.host !== location.host) return 'Visit';
+        return 'Open';
+      }
+      var b = t.closest('button, [type=submit]');
+      if (b) return (b.type === 'submit') ? 'Send' : 'Press';
+      return '';
+    }
+    window.addEventListener('pointermove', function (e) {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      tx = e.clientX; ty = e.clientY;
+      if (!html.classList.contains('ptr-on')) { html.classList.add('ptr-on'); rx = kx = tx; ry = ky = ty; }
+      var t = e.target;
+      var typing = t.closest && t.closest('input, textarea, select, [contenteditable]');
+      html.classList.toggle('ptr-typing', !!typing);
+      var hot = t.closest && !typing ? t.closest('a, button, summary, label, [data-tip], .wings li, .hol-badge') : null;
+      var lab = hot ? labelFor(t) : '';
+      html.classList.toggle('ptr-hot', !!hot);
+      if (lab) { if (tipTxt.textContent !== lab) tipTxt.textContent = lab; tip.classList.add('show'); } else tip.classList.remove('show');
+      if (hot && hot !== lastHot && Snd.isOn()) Snd.hover();
+      lastHot = hot;
+    }, { passive: true });
+    document.addEventListener('mouseleave', function () { html.classList.remove('ptr-on'); });
+    window.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'mouse') return;
+      html.classList.add('ptr-down');
+      if (e.target.closest && e.target.closest('a, button')) Snd.click();
+    });
+    window.addEventListener('pointerup', function () { html.classList.remove('ptr-down'); });
+    (function follow() {
+      rx += (tx - rx) * 0.2; ry += (ty - ry) * 0.2; kx += (tx - kx) * 0.35; ky += (ty - ky) * 0.35;
+      ptr.style.transform = 'translate3d(' + tx + 'px,' + ty + 'px,0)';
+      ring.style.transform = 'translate3d(' + rx.toFixed(1) + 'px,' + ry.toFixed(1) + 'px,0)';
+      tip.style.transform = 'translate3d(' + kx.toFixed(1) + 'px,' + ky.toFixed(1) + 'px,0)';
+      requestAnimationFrame(follow);
+    })();
   }
 })();
