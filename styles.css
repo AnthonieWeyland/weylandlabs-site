@@ -480,3 +480,6 @@ html.ptr-down .ptr-ring::before{left:-14px;top:-14px;width:28px;height:28px}
 html.ptr-on .ptr-tip.show{opacity:1}
 html.ptr-on .ptr-tip.show span{transform:none}
 @media (prefers-reduced-motion:reduce){.gate,.ptr,.ptr-ring,.ptr-tip{display:none!important}}
+/* Enter screen: keep the floating folders clear of the text on mid-size and short windows */
+@media (max-width:1200px),(max-height:760px){.gfile-2{display:none}}
+@media (max-width:1000px){.gfile-0{top:6%}.gfile-1{top:8%}}

@@ -367,16 +367,48 @@
   var Snd = (function () {
     var AC = window.AudioContext || window.webkitAudioContext;
     var ctx, master, music, sfx, verb, delay, analyser, data, timer, air;
-    var on = false, nextChord = 0, chordIx = 0, nextStep = 0, step = 0, listeners = [];
-    var VOL = 0.7, BEAT = 1.0, CHORD = 8 * BEAT;
+    var on = false, nextBar = 0, bar = 0, listeners = [], drone = null;
+    /* "Deep Current": an original slow piece in D minor (raised seventh for a mysterious colour),
+       78 beats a minute, dark and low like deep water. Composed for WeylandLabs by Anthonie Weyland. */
+    var VOL = 0.55, BEAT = 60 / 78, BAR = 4 * BEAT;
     var shift = forge ? -2 : 0;  // House of Legacies pages play a step lower and warmer
-    // Four-chord cycle: D minor 9, B-flat major 9, F major 9, C add 9 (MIDI note numbers)
-    var CHORDS = [
-      { bass: 38, pad: [57, 60, 64, 65], tune: [62, 64, 65, 69, 72, 74, 76] },
-      { bass: 34, pad: [53, 57, 60, 62], tune: [62, 65, 67, 69, 72, 74] },
-      { bass: 41, pad: [57, 60, 64, 67], tune: [60, 64, 65, 67, 69, 72, 76] },
-      { bass: 36, pad: [55, 60, 62, 64], tune: [60, 62, 64, 67, 69, 72, 74] }
+    // MIDI notes. Section A: i - bVI - iv - V (two bars each, played twice).
+    // Section B: a held D under slowly turning colours.
+    var A = [
+      { root: 38, pad: [50, 57, 64, 65] },        // D minor add 9
+      { root: 34, pad: [50, 53, 57, 64] },        // B-flat major 7 sharp 11
+      { root: 43, pad: [50, 53, 57, 58] },        // G minor 9 (no 3rd doubled)
+      { root: 45, pad: [49, 55, 57, 64] }         // A7 (C sharp gives the pull home)
     ];
+    var B = [
+      { root: 38, pad: [53, 57, 61, 64] },        // D minor-major 9 over the held D
+      { root: 38, pad: [50, 53, 58, 62] },        // B-flat over D
+      { root: 38, pad: [52, 55, 58, 61] },        // A7 colour (C sharp, E, G, B-flat) over D
+      { root: 38, pad: [50, 53, 57, 62] }         // home: D minor
+    ];
+    // Our own tune for the second pass of section A: [beat offset in the 8-bar phrase, MIDI, beats long]
+    var TUNE = [
+      [0, 62, 3], [3, 64, 1], [4, 65, 4],
+      [8, 69, 2], [10, 70, 1], [11, 69, 1], [12, 67, 4],
+      [16, 65, 2], [18, 67, 1], [19, 65, 1], [20, 64, 3], [23, 61, 1],
+      [24, 64, 3], [27, 61, 5]
+    ];
+    // Section C (the bridge): rises to the brighter chords, then turns back home
+    var C = [
+      { root: 43, pad: [55, 58, 62, 65] },        // G minor 9
+      { root: 46, pad: [53, 57, 60, 65] },        // B-flat major 7
+      { root: 48, pad: [55, 60, 62, 67] },        // C add 9
+      { root: 45, pad: [52, 57, 61, 64] }         // A major (the turn home)
+    ];
+    // A second tune of our own for the bridge
+    var TUNE2 = [
+      [0, 67, 2], [2, 70, 2], [4, 69, 4],
+      [8, 65, 1], [9, 67, 1], [10, 69, 2], [12, 72, 4],
+      [16, 74, 3], [19, 72, 1], [20, 70, 2], [22, 69, 2],
+      [24, 67, 2], [26, 64, 2], [28, 61, 4]
+    ];
+    // A softer answer in section B, low and far away
+    var ANSWER = [[4, 57, 4], [8, 58, 2], [10, 57, 2], [12, 53, 4], [20, 52, 2], [22, 49, 2], [24, 50, 8]];
     function hz(n) { return 440 * Math.pow(2, (n + shift - 69) / 12); }
     function impulse(sec, decay) {
       var len = Math.floor(ctx.sampleRate * sec), b = ctx.createBuffer(2, len, ctx.sampleRate);
@@ -394,17 +426,17 @@
       sfx = ctx.createGain(); sfx.gain.value = 0.6; sfx.connect(master);
       verb = ctx.createConvolver(); verb.buffer = impulse(4, 2.4);
       var vg = ctx.createGain(); vg.gain.value = 0.5; verb.connect(vg); vg.connect(music);
-      delay = ctx.createDelay(2); delay.delayTime.value = 0.75 * BEAT;
+      delay = ctx.createDelay(2); delay.delayTime.value = 1.5 * BEAT;
       var fb = ctx.createGain(); fb.gain.value = 0.38;
-      var dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = forge ? 1800 : 2600;
+      var dlp = ctx.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = forge ? 1300 : 1700;
       delay.connect(dlp); dlp.connect(fb); fb.connect(delay); dlp.connect(music); dlp.connect(verb);
       // soft air: filtered noise that breathes slowly
       var nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), nd = nb.getChannelData(0);
       for (var i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
       air = ctx.createBufferSource(); air.buffer = nb; air.loop = true;
-      var bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = forge ? 3200 : 5200; bp.Q.value = 0.6;
-      var ag = ctx.createGain(); ag.gain.value = 0.006;
-      var lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.07; lg.gain.value = 0.004;
+      var bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = forge ? 700 : 900; bp.Q.value = 0.5;
+      var ag = ctx.createGain(); ag.gain.value = 0.02;
+      var lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.09; lg.gain.value = 0.014;
       lfo.connect(lg); lg.connect(ag.gain); air.connect(bp); bp.connect(ag); ag.connect(music); air.start(); lfo.start();
       document.addEventListener('visibilitychange', function () {
         if (!ctx) return;
@@ -412,66 +444,99 @@
       });
       return true;
     }
-    function pad(t, notes) {
+    function pad(t, notes, len, bright) {
       notes.forEach(function (n, k) {
         var g = ctx.createGain(), f = ctx.createBiquadFilter(), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-        f.type = 'lowpass'; f.Q.value = 0.7;
-        f.frequency.setValueAtTime(forge ? 500 : 700, t);
-        f.frequency.linearRampToValueAtTime(forge ? 1100 : 1700, t + CHORD * 0.55);
-        f.frequency.linearRampToValueAtTime(forge ? 600 : 800, t + CHORD + 3);
+        f.type = 'lowpass'; f.Q.value = 0.9;
+        var lo = forge ? 420 : 520, hi = (forge ? 1100 : 1400) * (bright || 1);
+        f.frequency.setValueAtTime(lo, t);
+        f.frequency.linearRampToValueAtTime(hi, t + len * 0.5);
+        f.frequency.linearRampToValueAtTime(lo, t + len + 3);
         g.gain.setValueAtTime(0.0001, t);
-        g.gain.linearRampToValueAtTime(0.03, t + 2.5);
-        g.gain.setValueAtTime(0.03, t + CHORD - 0.5);
-        g.gain.linearRampToValueAtTime(0.0001, t + CHORD + 3);
-        [-7, 7].forEach(function (cents) {
-          var o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz(n); o.detune.value = cents;
-          o.connect(f); o.start(t); o.stop(t + CHORD + 3.2);
+        g.gain.linearRampToValueAtTime(0.034, t + Math.min(3, len * 0.4));
+        g.gain.setValueAtTime(0.034, t + len - 0.4);
+        g.gain.linearRampToValueAtTime(0.0001, t + len + 3);
+        [-9, 0, 9].forEach(function (cents) {
+          var o = ctx.createOscillator(); o.type = cents ? 'sawtooth' : 'triangle'; o.frequency.value = hz(n); o.detune.value = cents;
+          o.connect(f); o.start(t); o.stop(t + len + 3.2);
         });
         f.connect(g);
-        if (p) { p.pan.value = (k % 2 ? 1 : -1) * 0.35; g.connect(p); p.connect(music); p.connect(verb); }
+        if (p) { p.pan.value = (k % 2 ? 1 : -1) * 0.4; g.connect(p); p.connect(music); p.connect(verb); }
         else { g.connect(music); g.connect(verb); }
       });
     }
-    function bass(t, n) {
-      var g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260;
-      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.14, t + 1.2);
-      g.gain.setValueAtTime(0.14, t + CHORD - 1); g.gain.linearRampToValueAtTime(0.0001, t + CHORD + 1.5);
+    function bass(t, n, len) {
+      var g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 220;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.16, t + 1.5);
+      g.gain.setValueAtTime(0.16, t + len - 0.8); g.gain.linearRampToValueAtTime(0.0001, t + len + 1.4);
       ['sine', 'triangle'].forEach(function (type, k) {
         var o = ctx.createOscillator(); o.type = type; o.frequency.value = hz(n) * (k ? 2 : 1);
-        o.connect(f); o.start(t); o.stop(t + CHORD + 1.6);
+        o.connect(f); o.start(t); o.stop(t + len + 1.5);
       });
       f.connect(g); g.connect(music);
     }
+    function startDrone(t) {
+      // a very low held D that never stops, breathing slowly (the "deep water")
+      var g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 160;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.09, t + 6);
+      var lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = 0.05; lg.gain.value = 0.03; lfo.connect(lg); lg.connect(g.gain); lfo.start(t);
+      [hz(26), hz(38), hz(38) * 1.003].forEach(function (fr) { var o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = fr; o.connect(f); o.start(t); });
+      f.connect(g); g.connect(music); drone = g;
+    }
+    function lead(t, n, len, lvl, dark) {
+      // a bowed, cello-like voice with a slow vibrato
+      var g = ctx.createGain(), f = ctx.createBiquadFilter(), o = ctx.createOscillator(), o2 = ctx.createOscillator();
+      var vib = ctx.createOscillator(), vg = ctx.createGain();
+      o.type = 'sawtooth'; o2.type = 'triangle'; o.frequency.value = hz(n); o2.frequency.value = hz(n) / 2;
+      vib.frequency.value = 4.6; vg.gain.setValueAtTime(0, t); vg.gain.linearRampToValueAtTime(hz(n) * 0.006, t + Math.min(1.2, len * 0.6));
+      vib.connect(vg); vg.connect(o.frequency);
+      f.type = 'lowpass'; f.Q.value = 2; f.frequency.setValueAtTime(dark ? 500 : 700, t); f.frequency.linearRampToValueAtTime(dark ? 900 : 1500, t + len * 0.5);
+      var end = t + len + 0.6;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(lvl, t + Math.min(0.5, len * 0.3));
+      g.gain.setValueAtTime(lvl, t + len - 0.1); g.gain.linearRampToValueAtTime(0.0001, end);
+      o.connect(f); o2.connect(f); f.connect(g); g.connect(music); g.connect(verb); g.connect(delay);
+      [o, o2, vib].forEach(function (x) { x.start(t); x.stop(end + 0.05); });
+    }
     function bell(t, n, lvl) {
-      var g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2);
-      [[1, 'triangle', 1], [2, 'sine', 0.35], [forge ? 3 : 4, 'sine', 0.12]].forEach(function (pp) {
+      // a distant glass tone, filtered so it sounds far below the surface
+      var g = ctx.createGain(), f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = forge ? 1600 : 2200;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 3.5);
+      [[1, 'sine', 1], [2.76, 'sine', 0.25], [5.4, 'sine', 0.08]].forEach(function (pp) {
         var o = ctx.createOscillator(), og = ctx.createGain(); o.type = pp[1]; o.frequency.value = hz(n) * pp[0]; og.gain.value = pp[2];
-        o.connect(og); og.connect(g); o.start(t); o.stop(t + 2.3);
+        o.connect(og); og.connect(f); o.start(t); o.stop(t + 3.6);
       });
-      g.connect(music); g.connect(delay); g.connect(verb);
+      f.connect(g); g.connect(delay); g.connect(verb);
     }
     function pulse(t, lvl) {
       var o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine';
-      o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.35);
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
-      o.connect(g); g.connect(music); o.start(t); o.stop(t + 0.55);
+      o.frequency.setValueAtTime(80, t); o.frequency.exponentialRampToValueAtTime(38, t + 0.4);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(lvl, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+      o.connect(g); g.connect(music); o.start(t); o.stop(t + 0.65);
     }
+    function phrase(t, notes, lvl, dark) { notes.forEach(function (m) { lead(t + m[0] * BEAT, m[1], m[2] * BEAT, lvl, dark); }); }
     function schedule() {
-      var ahead = ctx.currentTime + 1.5;
-      while (nextChord < ahead) {
-        var c = CHORDS[chordIx % CHORDS.length];
-        pad(nextChord, c.pad); bass(nextChord, c.bass);
-        nextChord += CHORD; chordIx++;
-      }
-      while (nextStep < ahead) {
-        var cur = CHORDS[Math.floor(step / 16) % CHORDS.length], pos = step % 16;
-        // a heartbeat on beats 1 and 3 of each bar (soft "lub-dub")
-        if (pos % 8 === 0) { pulse(nextStep, 0.09); pulse(nextStep + 0.22, 0.05); }
-        // a sparse bell tune that changes every visit
-        var chance = pos % 4 === 0 ? 0.55 : 0.22;
-        if (Math.random() < chance) bell(nextStep, cur.tune[(Math.random() * cur.tune.length) | 0], pos % 4 === 0 ? 0.05 : 0.03);
-        nextStep += BEAT / 2; step++;
+      var ahead = ctx.currentTime + 2;
+      while (nextBar < ahead) {
+        var t = nextBar, pos = bar % 64;              // a 64-bar cycle (about 3 minutes 17 seconds): A, B, C, then a quiet B
+        if (pos < 16) {
+          if (pos % 2 === 0) { var c = A[(pos / 2) % 4]; pad(t, c.pad, 2 * BAR); bass(t, c.root, 2 * BAR); }
+          if (pos === 8) phrase(t, TUNE, 0.065, false);
+          if (bar >= 8 && pos >= 8) { pulse(t, 0.08); pulse(t + 2 * BEAT, 0.05); }
+        } else if (pos < 32 || pos >= 48) {
+          var q = (pos - 16) % 16, late = pos >= 48;
+          if (q % 4 === 0) { var d = B[(q / 4) % 4]; pad(t, d.pad, 4 * BAR, late ? 0.65 : 0.8); }
+          if (q === 0 || q === 8) bass(t, 38, 8 * BAR - 1);
+          if (q === 4 && !late) phrase(t, ANSWER, 0.05, true);
+          if (q % 2 === 1 && !late) pulse(t, 0.05);
+        } else {
+          var r = pos - 32;
+          if (r % 2 === 0) { var e2 = C[(r / 2) % 4]; pad(t, e2.pad, 2 * BAR, 1.15); bass(t, e2.root, 2 * BAR); }
+          if (r === 8) phrase(t, TUNE2, 0.06, false);
+          pulse(t, 0.08); pulse(t + 2 * BEAT, 0.05);
+        }
+        // a few distant glass tones, different on every visit
+        for (var k = 0; k < 4; k++) if (Math.random() < (pos < 16 ? 0.12 : 0.22)) bell(t + k * BEAT + (Math.random() < 0.5 ? 0 : BEAT / 2), [62, 65, 69, 72, 74, 73][(Math.random() * 6) | 0], 0.025);
+        nextBar += BAR; bar++;
       }
     }
     function emit() { listeners.forEach(function (f) { f(on, ctx && ctx.state === 'running'); }); }
@@ -480,7 +545,7 @@
       on = true; ls('wl-sound', 'on');
       var go = function () {
         var t = ctx.currentTime + 0.1;
-        if (!timer) { nextChord = t; nextStep = t; chordIx = 0; step = 0; schedule(); timer = setInterval(schedule, 250); }
+        if (!timer) { nextBar = t; bar = 0; if (!drone) startDrone(t); schedule(); timer = setInterval(schedule, 250); }
         master.gain.cancelScheduledValues(t); master.gain.setTargetAtTime(VOL, t, 1.4);
         emit();
       };
