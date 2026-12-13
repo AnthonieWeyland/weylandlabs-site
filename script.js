@@ -195,3 +195,206 @@
     });
   }
 })();
+
+/* Interface layer v9: decode text, boot sequence, HUD rail, wordmark, cursor ring,
+   dossier Wings, briefing card. Author: Anthonie Weyland */
+(function () {
+  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var fine = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  var forge = document.body.classList.contains('forge');
+  var page = (location.pathname.split('/').pop() || 'index.html').toLowerCase();
+  var mark = 'images/weylandlabs-mark.png';
+  var store = { get: function (k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } },
+                set: function (k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} } };
+  function el(tag, cls, html) { var n = document.createElement(tag); if (cls) n.className = cls; if (html) n.innerHTML = html; return n; }
+
+  /* 1. Braille-to-text decode: labels resolve from Braille cells into words */
+  var CELLS = '⠁⠃⠉⠙⠑⠋⠛⠓⠊⠚⠅⠇⠍⠝⠕⠏⠟⠗⠎⠞⠥⠧⠺⠭⠽⠵';
+  function decode(node, dur) {
+    if (reduce || node.__dec) return;
+    var texts = [], w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT, null), t;
+    while ((t = w.nextNode())) if (t.nodeValue.trim()) texts.push({ n: t, v: t.nodeValue });
+    if (!texts.length) return;
+    node.__dec = true;
+    var sr = el('span', 'wl-sr'); sr.textContent = node.textContent.trim();
+    var hide = el('span'); hide.setAttribute('aria-hidden', 'true');
+    // keep screen readers on the real words while the cells animate
+    node.insertBefore(sr, node.firstChild);
+    var kids = Array.prototype.slice.call(node.childNodes, 1);
+    kids.forEach(function (k) { hide.appendChild(k); });
+    node.appendChild(hide);
+    var h = node.offsetHeight; node.style.minHeight = h + 'px';
+    var total = 0; texts.forEach(function (x) { total += x.v.length; });
+    var start = performance.now(), offs = 0;
+    texts.forEach(function (x) { x.o = offs; offs += x.v.length; x.r = []; for (var i = 0; i < x.v.length; i++) x.r.push(Math.random()); });
+    (function step(now) {
+      var k = Math.min(1, (now - start) / dur), done = true;
+      texts.forEach(function (x) {
+        var s = '';
+        for (var i = 0; i < x.v.length; i++) {
+          var c = x.v[i], at = ((x.o + i) / total) * 0.65 + x.r[i] * 0.35;
+          if (c === ' ' || k >= at) s += c; else { done = false; s += CELLS[(Math.random() * CELLS.length) | 0]; }
+        }
+        x.n.nodeValue = s;
+      });
+      if (!done && k < 1) requestAnimationFrame(step);
+      else {
+        texts.forEach(function (x) { x.n.nodeValue = x.v; });
+        while (hide.firstChild) node.appendChild(hide.firstChild);
+        hide.remove(); sr.remove(); node.style.minHeight = ''; node.__dec = false;
+      }
+    })(start);
+  }
+  var decodeTargets = document.querySelectorAll('.label, .kicker, .bp-tag, .phase, .card .num, .pillars .n, .pin-caption');
+  if (!reduce && 'IntersectionObserver' in window) {
+    var dio = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { decode(e.target, 900); dio.unobserve(e.target); } });
+    }, { threshold: 0.6 });
+    decodeTargets.forEach(function (n) { dio.observe(n); });
+    document.querySelectorAll('header.site nav a').forEach(function (a) {
+      a.addEventListener('mouseenter', function () { decode(a, 450); });
+      a.addEventListener('focus', function () { decode(a, 450); });
+    });
+  }
+
+  /* 2. Boot sequence on the first page of a visit */
+  if (!reduce && !store.get('wl-boot')) {
+    store.set('wl-boot', '1');
+    var steps = ['Loading charter', 'Mapping nine pillars', 'Checking three gates', 'Ready'];
+    var boot = el('div', 'boot',
+      '<div class="boot-frame"><img src="' + mark + '" alt="" width="64" height="52">' +
+      '<p class="boot-top">' + (forge ? 'House of Legacies / Inaugural Local Forge' : 'WeylandLabs / Framework v1') + '</p>' +
+      '<p class="boot-step">' + steps[0] + '</p><div class="boot-bar"><i></i></div>' +
+      '<p class="boot-meta"><span>Coming Soon</span><span class="boot-pct">000</span></p>' +
+      '<p class="boot-skip">Press any key to skip</p></div>');
+    boot.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(boot);
+    var cur = document.querySelector('.curtain'); if (cur) cur.style.visibility = 'hidden';
+    var bar = boot.querySelector('.boot-bar'), pct = boot.querySelector('.boot-pct'), stepEl = boot.querySelector('.boot-step');
+    var b0 = performance.now(), BOOT = 1800, ended = false;
+    var endBoot = function () {
+      if (ended) return; ended = true;
+      boot.classList.add('done');
+      setTimeout(function () { boot.remove(); if (cur) cur.style.visibility = ''; }, 900);
+      window.removeEventListener('keydown', endBoot); boot.removeEventListener('click', endBoot);
+    };
+    window.addEventListener('keydown', endBoot); boot.addEventListener('click', endBoot);
+    (function tick(now) {
+      if (ended) return;
+      var k = Math.min(1, (now - b0) / BOOT), e = 1 - Math.pow(1 - k, 3);
+      bar.style.setProperty('--b', e.toFixed(3));
+      pct.textContent = ('00' + Math.round(e * 100)).slice(-3);
+      var s = steps[Math.min(steps.length - 1, Math.floor(k * steps.length))];
+      if (stepEl.textContent !== s) stepEl.textContent = s;
+      if (k < 1) requestAnimationFrame(tick); else setTimeout(endBoot, 250);
+    })(b0);
+  }
+
+  /* 3. Outline wordmark behind the hero */
+  var hero = document.querySelector('.hero');
+  if (hero) {
+    var word = forge ? 'LEGACIES' : 'WEYLANDLABS';
+    var mega = el('div', 'mega'); mega.setAttribute('aria-hidden', 'true');
+    word.split('').forEach(function (c, i) { var s = el('span'); s.textContent = c; s.style.setProperty('--i', i); mega.appendChild(s); });
+    hero.insertBefore(mega, hero.firstChild);
+    requestAnimationFrame(function () { setTimeout(function () { mega.classList.add('in'); }, reduce ? 0 : 300); });
+    if (!reduce) window.addEventListener('scroll', function () {
+      var y = window.scrollY; if (y < window.innerHeight * 1.2) mega.style.setProperty('--sy', (y * 0.35).toFixed(1));
+    }, { passive: true });
+  }
+
+  /* 4. HUD rail: barcode, Pacific clock and page identity on the left;
+        section number and a scroll meter on the right */
+  var idTop = forge ? 'House of Legacies' : 'WeylandLabs', idMid = forge ? 'Forge 01' : 'Phase 1', idEnd = forge ? 'Coming Soon' : 'Built to Endure';
+  var hudL = el('div', 'hud hud-l', '<i class="hud-bars"></i><span class="hud-clock">--<b>:</b>--</span>' +
+    '<span class="hud-id"><b>' + idTop + '</b><b>' + idMid + '</b>' + idEnd + '</span>');
+  var hudR = el('div', 'hud hud-r', '<span class="hud-sec">00</span><span class="hud-meter"><i></i></span><span class="hud-pct">000</span>%');
+  [hudL, hudR].forEach(function (h) { if (h === hudR && !document.querySelector('main .label')) return; h.setAttribute('aria-hidden', 'true'); document.body.appendChild(h); });
+  var clock = hudL.querySelector('.hud-clock'), secEl = hudR.querySelector('.hud-sec'), pctEl = hudR.querySelector('.hud-pct'), meter = hudR.querySelector('.hud-meter');
+  function setClock() {
+    var hh = '--', mm = '--';
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', hour12: false })
+        .formatToParts(new Date()).forEach(function (x) { if (x.type === 'hour') hh = x.value === '24' ? '00' : x.value; if (x.type === 'minute') mm = x.value; });
+    } catch (e) {}
+    clock.innerHTML = hh + '<b>:</b>' + mm + '<small>PT</small>';
+  }
+  setClock(); setInterval(setClock, 15000);
+  var labels = Array.prototype.slice.call(document.querySelectorAll('main .label'));
+  var total = ('0' + labels.length).slice(-2);
+  function hudScroll() {
+    var max = document.documentElement.scrollHeight - window.innerHeight, sp = max > 0 ? window.scrollY / max : 0;
+    pctEl.textContent = ('00' + Math.round(sp * 100)).slice(-3);
+    meter.style.setProperty('--sp', sp.toFixed(3));
+    var idx = 0;
+    labels.forEach(function (l, i) { if (l.getBoundingClientRect().top < window.innerHeight * 0.5) idx = i + 1; });
+    var txt = ('0' + idx).slice(-2) + ' / ' + total;
+    if (secEl.textContent !== txt) secEl.textContent = txt;
+  }
+  var hudTick = false;
+  window.addEventListener('scroll', function () { if (!hudTick) { hudTick = true; requestAnimationFrame(function () { hudScroll(); hudTick = false; }); } }, { passive: true });
+  window.addEventListener('resize', hudScroll); hudScroll();
+
+  /* 5. Cursor ring with corner brackets (mouse only; the normal pointer stays) */
+  if (fine && !reduce) {
+    var ring = el('div', 'cur'); ring.setAttribute('aria-hidden', 'true'); document.body.appendChild(ring);
+    var tx = -100, ty = -100, rx = -100, ry = -100;
+    window.addEventListener('pointermove', function (e) {
+      tx = e.clientX; ty = e.clientY;
+      var hot = e.target.closest && e.target.closest('a, button, summary, input, textarea, select, label');
+      ring.classList.toggle('on', !!hot);
+    }, { passive: true });
+    (function follow() {
+      rx += (tx - rx) * 0.22; ry += (ty - ry) * 0.22;
+      ring.style.setProperty('--cx', rx.toFixed(1) + 'px'); ring.style.setProperty('--cy', ry.toFixed(1) + 'px');
+      requestAnimationFrame(follow);
+    })();
+  }
+
+  /* 6. Wings as dossier folders: place each card on a shallow arc */
+  document.querySelectorAll('.wings').forEach(function (list) {
+    var items = list.querySelectorAll('li');
+    items.forEach(function (li, i) {
+      var cols = window.matchMedia('(min-width: 901px)').matches ? 3 : 1, off = cols > 1 ? (i % cols) - (cols - 1) / 2 : 0;
+      li.style.setProperty('--off', off.toFixed(2));
+      li.style.setProperty('--arc', (Math.abs(off) * 14).toFixed(1));
+      li.style.transitionDelay = (Math.abs(off) * 0.08).toFixed(2) + 's';
+    });
+  });
+
+  /* 7. Incoming briefing card: once per visit, on the two main pages only */
+  var cardPages = { 'index.html': 1, '': 1, 'house-of-legacies.html': 1 };
+  if (cardPages[page] && !store.get('wl-brief')) {
+    var hol = page === 'house-of-legacies.html';
+    var card = el('aside', 'brief-card',
+      '<div class="bc-ico"><img src="' + mark + '" alt="" width="28" height="23"></div><div>' +
+      '<p class="bc-k">' + (hol ? 'Inaugural Local Forge' : 'Founding Brief') + '</p>' +
+      '<p class="bc-t">' + (hol ? 'Get involved' : 'Request the Founding Brief') + '</p>' +
+      '<p class="bc-m"><span>Status:</span> Coming Soon</p>' +
+      '<div class="bc-act"><button type="button" class="bc-no">Not now</button>' +
+      '<a class="bc-yes" href="' + (hol ? 'connect.html' : 'connect.html?interest=brief') + '">' + (hol ? 'Connect' : 'Request') + '</a></div></div>');
+    card.setAttribute('aria-label', hol ? 'Get involved' : 'Request the Founding Brief');
+    document.body.appendChild(card);
+    var shown = false;
+    var show = function () {
+      if (shown) return; shown = true; card.classList.add('show');
+      if (window.gtag) window.gtag('event', 'brief_card_shown', { page: page });
+    };
+    var hide = function () {
+      card.classList.remove('show'); store.set('wl-brief', '1');
+      window.removeEventListener('keydown', onEsc);
+    };
+    var onEsc = function (e) { if (e.key === 'Escape' && shown) hide(); };
+    window.addEventListener('keydown', onEsc);
+    card.querySelector('.bc-no').addEventListener('click', hide);
+    card.querySelector('.bc-yes').addEventListener('click', function () {
+      store.set('wl-brief', '1');
+      if (window.gtag) window.gtag('event', 'brief_card_click', { page: page });
+    });
+    setTimeout(show, 14000);
+    window.addEventListener('scroll', function () {
+      var max = document.documentElement.scrollHeight - window.innerHeight;
+      if (max > 0 && window.scrollY / max > 0.45) show();
+    }, { passive: true });
+  }
+})();
